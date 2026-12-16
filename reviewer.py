@@ -10,13 +10,15 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_BYTES = 8_000_000
 MAX_DIFF = 80_000
 MAX_SKILL = 16_000
-MARKER = "**Skill Reviewer**"
+MARKER = "**PR Reviewer**"
+LEGACY_MARKER = "**Skill Reviewer**"
+INLINE_MARKER = "**PR Reviewer** · "
 DEFAULT_SKILL = ".reviewer/SKILL.md"
 
 
@@ -67,6 +69,30 @@ def request(url, headers, *, data=None, method=None, raw=False):
 class Revision:
     head: str
     base: str
+    merge_base: str = ""
+
+
+@dataclass(frozen=True)
+class Location:
+    path: str
+    line: int
+    old_path: str
+
+
+@dataclass(frozen=True)
+class Finding:
+    location: Location
+    issue: str
+
+    @property
+    def body(self):
+        return f"{INLINE_MARKER}`{self.issue}`"
+
+
+@dataclass
+class Review:
+    text: str
+    findings: list[Finding]
 
 
 @dataclass
@@ -150,7 +176,7 @@ class PullRequest:
             refs = meta.get("diff_refs")
             if not refs:
                 raise ReviewError("GitLab is still preparing the diff. Retry shortly.")
-            rev = Revision(refs["head_sha"], refs["start_sha"])
+            rev = Revision(refs["head_sha"], refs["start_sha"], refs["base_sha"])
         if rev.head != self.expected:
             raise ReviewError("The PR has moved on. Run on the latest commit.")
         return rev
@@ -181,57 +207,125 @@ class PullRequest:
                 f"Cannot load {path} from the target branch. {exc}"
             ) from exc
 
-    def publish(self, report, revision):
-        """Use the same summary on subsequent pushes. Never edit inline threads."""
+    def pages(self, collection):
+        bb = self.platform == "bitbucket"
+        query = "pagelen=100" if bb else "per_page=100"
+        for page in range(1, 11):
+            result = request(f"{collection}?{query}&page={page}", self.headers)
+            items = result["values"] if bb else result
+            yield from items
+            if not (result.get("next") if bb else len(items) == 100):
+                return
+        raise ReviewError("Too many comments to safely locate the previous review.")
+
+    def publish(self, review, revision):
         collection = {
             "github": self.url.replace("/pulls/", "/issues/") + "/comments",
             "gitlab": self.url + "/notes",
             "bitbucket": self.url + "/comments",
         }[self.platform]
         bb = self.platform == "bitbucket"
-        body = {"content": {"raw": report}} if bb else {"body": report}
         author = (
             request("https://gitlab.com/api/v4/user", self.headers)["id"]
             if self.platform == "gitlab"
             else None
         )
-        for page in range(1, 11):
-            query = "pagelen=100" if bb else "per_page=100"
-            result = request(f"{collection}?{query}&page={page}", self.headers)
-            items = result["values"] if bb else result
-            for item in items:
-                text = (
-                    item.get("content", {}).get("raw", "")
-                    if bb
-                    else item.get("body", "")
+
+        def own(item):
+            if self.platform == "github":
+                return item["user"]["login"] == "github-actions[bot]"
+            if self.platform == "gitlab":
+                return item["author"]["id"] == author
+            return not item.get("deleted")
+
+        items = list(self.pages(collection))
+        target, method = collection, "POST"
+        for item in items:
+            text = (
+                item.get("content", {}).get("raw", "") if bb else item.get("body", "")
+            )
+            if not (text or "").startswith((MARKER + "\n", LEGACY_MARKER + "\n")):
+                continue
+            if (
+                not own(item)
+                or item.get("inline")
+                or item.get("parent")
+                or item.get("position")
+            ):
+                continue
+            if self.platform == "github":
+                target = f"{self.root}/issues/comments/{int(item['id'])}"
+                method = "PATCH"
+            else:
+                target = f"{collection}/{int(item['id'])}"
+                method = "PUT"
+            break
+        # Keep a complete report even if the host later rejects an inline anchor.
+        body = {"content": {"raw": review.text}} if bb else {"body": review.text}
+        self.write(target, body, revision, method)
+        if not review.findings:
+            return
+
+        endpoint = self.url + (
+            "/discussions" if self.platform == "gitlab" else "/comments"
+        )
+        if self.platform == "github":
+            items = self.pages(endpoint)
+        elif self.platform == "gitlab":
+            items = (
+                thread["notes"][0] for thread in self.pages(endpoint) if thread["notes"]
+            )
+        existing = set()
+        for item in items:
+            if not own(item):
+                continue
+            if bb:
+                pos = item.get("inline") or {}
+                existing.add(
+                    (pos.get("path"), pos.get("to"), item.get("content", {}).get("raw"))
                 )
-                if not (text or "").startswith(MARKER + "\n") or item.get("deleted"):
-                    continue
-                if (
-                    self.platform == "github"
-                    and item["user"]["login"] != "github-actions[bot]"
-                ):
-                    continue
-                if author is not None and item["author"]["id"] != author:
-                    continue
-                if bb and (item.get("inline") or item.get("parent")):
-                    continue
-                if self.platform == "github":
-                    target = f"{self.root}/issues/comments/{int(item['id'])}"
-                else:
-                    target = f"{collection}/{int(item['id'])}"
-                self.write(
-                    target,
-                    body,
-                    revision,
-                    "PATCH" if self.platform == "github" else "PUT",
+            elif self.platform == "github":
+                if item.get("side") == "RIGHT":
+                    existing.add((item.get("path"), item.get("line"), item.get("body")))
+            else:
+                pos = item.get("position") or {}
+                existing.add(
+                    (pos.get("new_path"), pos.get("new_line"), item.get("body"))
                 )
-                return
-            more = result.get("next") if bb else len(items) == 100
-            if not more:
-                self.write(collection, body, revision, "POST")
-                return
-        raise ReviewError("Too many comments to safely locate the previous review.")
+        for finding in review.findings:
+            loc = finding.location
+            if (loc.path, loc.line, finding.body) in existing:
+                continue
+            payload = self.inline_payload(finding, revision)
+            self.write(endpoint, payload, revision, "POST")
+
+    def inline_payload(self, finding, revision):
+        loc = finding.location
+        if self.platform == "github":
+            return {
+                "body": finding.body,
+                "commit_id": revision.head,
+                "path": loc.path,
+                "line": loc.line,
+                "side": "RIGHT",
+            }
+        if self.platform == "bitbucket":
+            return {
+                "content": {"raw": finding.body},
+                "inline": {"path": loc.path, "to": loc.line},
+            }
+        return {
+            "body": finding.body,
+            "position": {
+                "position_type": "text",
+                "base_sha": revision.merge_base,
+                "start_sha": revision.base,
+                "head_sha": revision.head,
+                "old_path": loc.old_path,
+                "new_path": loc.path,
+                "new_line": loc.line,
+            },
+        }
 
     def write(self, url, body, revision, method):
         if self.revision() != revision:
@@ -239,31 +333,116 @@ class PullRequest:
         request(url, self.headers, data=body, method=method)
 
 
-def filename(header):
+def remote_skill(link):
+    """Translate a file view URL to a fixed API host, using only skill credentials."""
+    url = urlsplit(link)
+    if url.scheme != "https" or url.netloc not in (
+        "github.com",
+        "raw.githubusercontent.com",
+        "gitlab.com",
+        "bitbucket.org",
+    ):
+        raise ReviewError(
+            "Use an HTTPS file link on GitHub.com, GitLab.com or Bitbucket.org."
+        )
+    parts = [unquote(x, errors="strict") for x in url.path.lstrip("/").split("/")]
+    if any(
+        not x or x in (".", "..") or "\\" in x or any(ord(c) < 32 for c in x)
+        for x in parts
+    ):
+        raise ReviewError("Invalid skill URL path.")
+    token = os.getenv("SKILL_TOKEN")
+    headers = {}
+    if url.netloc == "gitlab.com" and "-" in parts:
+        pos = parts.index("-")
+        if pos < 2 or len(parts) < pos + 4 or parts[pos + 1] not in ("blob", "raw"):
+            raise ReviewError("Expected a GitLab file link with /-/blob/REF/PATH.")
+        repo = quote("/".join(parts[:pos]), safe="")
+        ref = quote(parts[pos + 2], safe="")
+        path = quote("/".join(parts[pos + 3 :]), safe="")
+        api = f"https://gitlab.com/api/v4/projects/{repo}/repository/files/{path}/raw?ref={ref}"
+        if token:
+            headers["PRIVATE-TOKEN"] = token
+    else:
+        raw = url.netloc == "raw.githubusercontent.com"
+        if raw and parts[2:4] in (["refs", "heads"], ["refs", "tags"]):
+            del parts[2:4]
+        kind = {"github.com": "blob", "bitbucket.org": "src"}.get(url.netloc)
+        if len(parts) < (4 if raw else 5) or (
+            not raw and (not kind or parts[2] != kind)
+        ):
+            raise ReviewError(
+                "Expected a link to a file, including its branch or commit."
+            )
+        repo = "/".join(quote(x, safe="") for x in parts[:2])
+        branch = 2 if raw else 3
+        ref = quote(parts[branch], safe="")
+        path = "/".join(quote(x, safe="") for x in parts[branch + 1 :])
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        if url.netloc == "bitbucket.org":
+            api = f"https://api.bitbucket.org/2.0/repositories/{repo}/src/{ref}/{path}"
+            if token and (email := os.getenv("SKILL_BITBUCKET_EMAIL")):
+                headers["Authorization"] = (
+                    "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
+                )
+        else:
+            api = f"https://api.github.com/repos/{repo}/contents/{path}?ref={ref}"
+            headers["Accept"] = "application/vnd.github.raw+json"
+    try:
+        text = request(api, headers, raw=True)
+    except ReviewError as exc:
+        raise ReviewError(
+            f"Cannot fetch shared skill. Check the file link and SKILL_TOKEN. {exc}"
+        ) from exc
+    if (
+        text.lstrip()
+        .lower()
+        .startswith(("<!doctype html", "<html", '{"type":"commit_directory"'))
+    ):
+        raise ReviewError(
+            "Expected a text file. Check your skill link and read permissions."
+        )
+    return text
+
+
+def load_skill(source, pr=None, revision=None):
+    if "://" in source:
+        return remote_skill(source)
+    if pr is not None:
+        return pr.skill(source, revision.base)
+    return Path(source).read_text(encoding="utf-8")
+
+
+def filename(header, prefix):
     name = header.split("\t", 1)[0]
     if name.startswith('"'):
         # Git uses C-style octal escapes for non-ASCII bytes.
         name = ast.literal_eval(name).encode("latin1").decode("utf-8", "replace")
-    return name.removeprefix("b/")
+    return name.removeprefix(prefix)
 
 
 def annotate(diff):
-    """Only added lines get IDs. File names and line numbers stay local."""
+    """Derive review anchors from the diff rather than model-supplied paths."""
     if len(diff) > MAX_DIFF:
         raise ReviewError(f"Diff exceeds {MAX_DIFF} characters. Split the change.")
     lines, locations = [], {}
-    path, number = None, None
+    path, old_path, number = None, None, None
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
-            path, number = None, None
+            path, old_path, number = None, None, None
+        elif number is None and line.startswith("--- "):
+            old_path = filename(line[4:], "a/")
         elif number is None and line.startswith("+++ "):
-            path = filename(line[4:])
+            path = filename(line[4:], "b/")
         elif match := re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", line):
             number = int(match[1])
         elif number is not None and line.startswith(("+", " ")):
             if line.startswith("+") and path and path != "/dev/null":
                 key = len(locations) + 1
-                locations[key] = (path, number)
+                locations[key] = Location(
+                    path, number, path if old_path in (None, "/dev/null") else old_path
+                )
                 line = f"[{key}] {line}"
             number += 1
         lines.append(line)
@@ -324,7 +503,7 @@ def infer(messages):
         base + "/chat/completions",
         headers,
         data={
-            "model": os.getenv("REVIEW_MODEL") or "gpt-4.1-mini",
+            "model": os.getenv("REVIEW_MODEL") or "gpt-6.2-sol",
             "messages": messages,
             "response_format": {"type": "json_object"},
         },
@@ -349,11 +528,12 @@ def report(locations, answer, head):
     ]
     if not locations:
         parts.append("No added text lines in the supplied diff. Model skipped.")
-        return "\n".join(parts)
+        return Review("\n".join(parts), [])
     findings = answer["findings"]
     if not isinstance(findings, list):
         raise ReviewError("Expected a findings array.")
     seen = set()
+    valid = []
     for finding in findings:
         key, issue = finding["id"], finding["issue"]
         if (
@@ -366,22 +546,25 @@ def report(locations, answer, head):
         if key in seen or len(seen) >= 5:
             continue
         seen.add(key)
-        path, line = locations[key]
-        parts.append(f"- `{plain(path)[:250]}:{line}` — `{plain(issue)[:500]}`")
+        loc = locations[key]
+        issue = plain(issue)[:500]
+        valid.append(Finding(loc, issue))
+        path, line = loc.path, loc.line
+        parts.append(f"- `{plain(path)[:250]}:{line}` — `{issue}`")
     if not seen:
         parts.append("No findings on the added lines.")
-    return "\n".join(parts)
+    return Review("\n".join(parts), valid)
 
 
 def run(args):
     if args.diff:
         diff = Path(args.diff).read_text(encoding="utf-8")
-        skill = Path(args.skill).read_text(encoding="utf-8")
+        skill = load_skill(args.skill)
         pr = None
     else:
         pr = PullRequest.from_ci()
         revision = pr.revision()
-        skill = pr.skill(args.skill, revision.base)
+        skill = load_skill(args.skill, pr, revision)
         diff = pr.diff()
     annotated, locations = annotate(diff)
     messages = prompt(skill, annotated)
@@ -394,15 +577,15 @@ def run(args):
         pr.publish(summary, revision)
         print(f"Review posted to {pr.platform}.")
     else:
-        print(summary)
+        print(summary.text)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--skill",
-        default=DEFAULT_SKILL,
-        help="Markdown instructions (default: %(default)s)",
+        default=os.getenv("REVIEW_SKILL") or DEFAULT_SKILL,
+        help="Local path, target-branch path or HTTPS repository file link",
     )
     parser.add_argument("--diff", help="Review a local unified diff, never post")
     parser.add_argument(

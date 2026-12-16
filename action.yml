@@ -1,8 +1,8 @@
-name: Skill Reviewer
-description: Review pull request changes with a SKILL.md from the target branch
+name: PR Reviewer
+description: Review pull request changes with inline comments guided by your SKILL.md
 inputs:
   skill:
-    description: Path to the review instructions
+    description: Target-branch path or HTTPS link to shared review instructions
     default: .reviewer/SKILL.md
   dry-run:
     description: Print the review instead of publishing it

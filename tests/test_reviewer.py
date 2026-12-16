@@ -43,7 +43,12 @@ diff --git a/x b/x
         annotated, lines = r.annotate(diff)
         self.assertIn("[1] +    if", annotated)
         self.assertEqual(
-            lines, {1: ("refunds.py", 2), 2: ("refunds.py", 20), 3: ("x", 1)}
+            lines,
+            {
+                1: r.Location("refunds.py", 2, "refunds.py"),
+                2: r.Location("refunds.py", 20, "refunds.py"),
+                3: r.Location("x", 1, "x"),
+            },
         )
 
     def test_deleted_and_binary(self):
@@ -70,17 +75,17 @@ diff --git a/x b/x
                 )
 
     def test_summary(self):
-        lines = {i: ("x", i) for i in range(1, 10)}
+        lines = {i: r.Location("x", i, "x") for i in range(1, 10)}
         findings = [
             {"id": i, "issue": "@someone\n/close " + chr(96)}
             for i in [1, 1, 2, 3, 4, 5, 6]
         ]
-        text = r.report(lines, {"findings": findings}, "abc")
+        text = r.report(lines, {"findings": findings}, "abc").text
         self.assertNotIn("@someone", text)
         self.assertNotIn("\n/close", text)
         self.assertEqual(text.count("\n- "), 5)
         self.assertEqual(text.count("x:1"), 1)
-        self.assertIn("No findings", r.report(lines, {"findings": []}, "abc"))
+        self.assertIn("No findings", r.report(lines, {"findings": []}, "abc").text)
 
     def test_bad_endpoint_and_redirect(self):
         with (
@@ -149,6 +154,7 @@ diff --git a/x b/x
             )
             thread.join(10)
         self.assertIn("refunds.py:2", out.decode())
+        self.assertEqual(calls[0][1]["model"], "gpt-6.2-sol")
         self.assertEqual(calls[0][0], "/v1/chat/completions")
         self.assertEqual(calls[0][1]["response_format"], {"type": "json_object"})
 
@@ -183,7 +189,7 @@ class ProviderTests(unittest.TestCase):
             "base": {"sha": "def"},
             "source": {"commit": {"hash": "abc"}},
             "destination": {"commit": {"hash": "def"}},
-            "diff_refs": {"head_sha": "abc", "start_sha": "def"},
+            "diff_refs": {"head_sha": "abc", "start_sha": "def", "base_sha": "base"},
         }
 
     def test_create_and_update(self):
@@ -246,20 +252,23 @@ class ProviderTests(unittest.TestCase):
                     self.assertEqual(headers["Authorization"], "Bearer fake")
                     self.assertIn("rules", data["messages"][0]["content"])
                     return {"choices": [{"message": {"content": json.dumps(ANSWER)}}]}
-                self.assertIn(comments + "?", url)
-                items = (
-                    [
-                        dict(
-                            id=42,
-                            author={"id": 5},
-                            user={"login": "github-actions[bot]"},
-                            **writes[-1][2],
-                        )
-                    ]
-                    if writes
-                    else []
-                )
-                return {"values": items} if platform == "bitbucket" else items
+                notes = [
+                    dict(
+                        id=42 + i,
+                        author={"id": 5},
+                        user={"login": "github-actions[bot]"},
+                        **w[2],
+                    )
+                    for i, w in enumerate(writes)
+                ]
+                if platform == "bitbucket":
+                    return {"values": notes}
+                if "/discussions?" in url:
+                    return [{"notes": [n]} for n in notes]
+                if comments + "?" in url:
+                    return notes[:1]
+                self.assertIn("/pulls/17/comments?", url)
+                return notes[1:]
 
             with (
                 patch.object(r, "request", mock_api),
@@ -271,8 +280,64 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(writes[0][1], "POST")
             self.assertTrue(writes[0][0].endswith(comments))
             self.assertIn("refunds.py:2", str(writes[0][2]))
-            self.assertEqual(writes[1][1], "PATCH" if platform == "github" else "PUT")
-            self.assertTrue(writes[1][0].endswith("/42"))
+            self.assertEqual(len(writes), 3)
+            url, method, data = writes[1]
+            self.assertEqual(method, "POST")
+            self.assertIn("An exact refund would fail.", str(data))
+            if platform == "github":
+                self.assertTrue(url.endswith("/pulls/17/comments"))
+                self.assertEqual(
+                    (data["path"], data["line"], data["side"], data["commit_id"]),
+                    ("refunds.py", 2, "RIGHT", "abc"),
+                )
+            elif platform == "bitbucket":
+                self.assertTrue(url.endswith("/pullrequests/17/comments"))
+                self.assertEqual(data["inline"], {"path": "refunds.py", "to": 2})
+            else:
+                self.assertTrue(url.endswith("/merge_requests/17/discussions"))
+                self.assertEqual(
+                    data["position"],
+                    {
+                        "position_type": "text",
+                        "old_path": "refunds.py",
+                        "new_path": "refunds.py",
+                        "new_line": 2,
+                        "base_sha": "base",
+                        "head_sha": "abc",
+                        "start_sha": "def",
+                    },
+                )
+            self.assertEqual(writes[2][1], "PATCH" if platform == "github" else "PUT")
+            self.assertTrue(writes[2][0].endswith("/42"))
+
+    def test_renamed_file(self):
+        _, lines = r.annotate(PATCH.replace("--- a/refunds.py", "--- a/original.py"))
+        self.assertEqual(lines[1], r.Location("refunds.py", 2, "original.py"))
+
+    def test_no_findings_only_updates_legacy_summary(self):
+        with (
+            patch.dict(os.environ, self.github, clear=True),
+            patch.object(
+                r,
+                "request",
+                return_value=[
+                    {
+                        "body": r.LEGACY_MARKER + "\nold",
+                        "id": 9,
+                        "user": {"login": "github-actions[bot]"},
+                    }
+                ],
+            ) as read,
+            patch.object(r.PullRequest, "write") as write,
+        ):
+            pr = r.PullRequest.from_ci()
+            pr.publish(
+                r.report(r.annotate(PATCH)[1], {"findings": []}, "abc"),
+                r.Revision("abc", "def"),
+            )
+            read.assert_called_once()
+            write.assert_called_once()
+            self.assertTrue(write.call_args.args[0].endswith("/issues/comments/9"))
 
     def test_stale_review_withheld(self):
         with patch.dict(os.environ, self.bb, clear=True):
