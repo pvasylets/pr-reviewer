@@ -14,6 +14,7 @@ from unittest.mock import patch
 from urllib.request import Request
 
 import reviewer as r
+from pr_engine import MAX_DIFF, MAX_SKILL, Patch
 
 PATCH = Path("examples/refund.diff").read_text()
 ANSWER = {"findings": [{"id": 1, "issue": "An exact refund would fail."}]}
@@ -40,7 +41,8 @@ diff --git a/x b/x
 +hello
 """
         )
-        annotated, lines = r.annotate(diff)
+        parsed = Patch(diff)
+        annotated, lines = parsed.batches[0].text, parsed.locations
         self.assertIn("[1] +    if", annotated)
         self.assertEqual(
             lines,
@@ -57,13 +59,13 @@ diff --git a/x b/x
             "diff --git a/a b/a\nBinary files differ",
             "--- a/a\n+++ /dev/null\n@@ -1 +0,0 @@\n-hello",
         ):
-            self.assertFalse(r.annotate(diff)[1])
+            self.assertFalse(Patch(diff).locations)
 
     def test_limits(self):
-        for diff in ("bad", "a" * (r.MAX_DIFF + 1)):
+        for diff in ("bad", "a" * (MAX_DIFF + 1)):
             with self.assertRaises(r.ReviewError):
-                r.annotate(diff)
-        for skill in (" ", "x" * (r.MAX_SKILL + 1)):
+                Patch(diff, split=False)
+        for skill in (" ", "x" * (MAX_SKILL + 1)):
             with self.assertRaises(r.ReviewError):
                 r.prompt(skill, "diff")
 
@@ -83,7 +85,7 @@ diff --git a/x b/x
         text = r.report(lines, {"findings": findings}, "abc").text
         self.assertNotIn("@someone", text)
         self.assertNotIn("\n/close", text)
-        self.assertEqual(text.count("\n- "), 5)
+        self.assertEqual(text.count("\n- "), 6)
         self.assertEqual(text.count("x:1"), 1)
         self.assertIn("No findings", r.report(lines, {"findings": []}, "abc").text)
 
@@ -135,13 +137,25 @@ diff --git a/x b/x
                 self.end_headers()
                 self.wfile.write(
                     json.dumps(
-                        {"choices": [{"message": {"content": json.dumps(ANSWER)}}]}
+                        {
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": json.dumps(
+                                            ANSWER if len(calls) == 1 else {"keep": [0]}
+                                        )
+                                    }
+                                }
+                            ]
+                        }
                     ).encode()
                 )
 
         with HTTPServer(("127.0.0.1", 0), Model) as server:
             server.timeout = 8
-            thread = threading.Thread(target=server.handle_request, daemon=True)
+            thread = threading.Thread(
+                target=lambda: [server.handle_request() for _ in range(2)], daemon=True
+            )
             thread.start()
             env = {
                 "REVIEW_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
@@ -227,7 +241,9 @@ class ProviderTests(unittest.TestCase):
             self.assertTrue(pr.url.endswith(route))
             writes = []
 
-            def mock_api(url, headers, *, data=None, method=None, raw=False):
+            def mock_api(
+                url, headers, *, data=None, method=None, raw=False, timeout=100
+            ):
                 if method:
                     writes.append((url, method, data))
                     return {}
@@ -251,7 +267,19 @@ class ProviderTests(unittest.TestCase):
                 if url.endswith("/chat/completions"):
                     self.assertEqual(headers["Authorization"], "Bearer fake")
                     self.assertIn("rules", data["messages"][0]["content"])
-                    return {"choices": [{"message": {"content": json.dumps(ANSWER)}}]}
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        ANSWER
+                                        if len(data["messages"]) == 2
+                                        else {"keep": [0]}
+                                    )
+                                }
+                            }
+                        ]
+                    }
                 notes = [
                     dict(
                         id=42 + i,
@@ -311,7 +339,7 @@ class ProviderTests(unittest.TestCase):
             self.assertTrue(writes[2][0].endswith("/42"))
 
     def test_renamed_file(self):
-        _, lines = r.annotate(PATCH.replace("--- a/refunds.py", "--- a/original.py"))
+        lines = Patch(PATCH.replace("--- a/refunds.py", "--- a/original.py")).locations
         self.assertEqual(lines[1], r.Location("refunds.py", 2, "original.py"))
 
     def test_no_findings_only_updates_legacy_summary(self):
@@ -332,7 +360,7 @@ class ProviderTests(unittest.TestCase):
         ):
             pr = r.PullRequest.from_ci()
             pr.publish(
-                r.report(r.annotate(PATCH)[1], {"findings": []}, "abc"),
+                r.report(Patch(PATCH).locations, {"findings": []}, "abc"),
                 r.Revision("abc", "def"),
             )
             read.assert_called_once()

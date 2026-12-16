@@ -4,6 +4,27 @@ inputs:
   skill:
     description: Target-branch path or HTTPS link to shared review instructions
     default: .reviewer/SKILL.md
+  features:
+    description: all, none or a comma-separated selection of review features
+    default: 'all'
+  max-findings:
+    description: Maximum findings for the whole PR
+    default: '0'
+  max-diff-chars:
+    description: Maximum patch characters per review pass
+    default: '80000'
+  max-skill-chars:
+    description: Maximum instruction length
+    default: '16000'
+  max-steps:
+    description: Maximum tool lookups per review pass
+    default: '4'
+  max-tokens:
+    description: Token budget across all model calls
+    default: '0'
+  max-seconds:
+    description: Analysis time budget in seconds
+    default: '0'
   dry-run:
     description: Print the review instead of publishing it
     default: 'false'
@@ -12,6 +33,13 @@ runs:
   steps:
     - shell: bash
       env:
+        REVIEW_FEATURES: ${{ inputs.features }}
+        REVIEW_MAX_FINDINGS: ${{ inputs.max-findings }}
+        REVIEW_MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
+        REVIEW_MAX_SKILL_CHARS: ${{ inputs.max-skill-chars }}
+        REVIEW_MAX_STEPS: ${{ inputs.max-steps }}
+        REVIEW_MAX_TOKENS: ${{ inputs.max-tokens }}
+        REVIEW_MAX_SECONDS: ${{ inputs.max-seconds }}
         REVIEW_SKILL: ${{ inputs.skill }}
         DRY_RUN: ${{ inputs.dry-run }}
         GITHUB_TOKEN: ${{ github.token }}
