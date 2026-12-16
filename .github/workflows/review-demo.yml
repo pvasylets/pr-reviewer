@@ -22,10 +22,10 @@ jobs:
         run: |
           docker run -d --name ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.6.8@sha256:50ab2378567a62b811a2967759dd91f254864c3495cbe50576bd8a85bc6edd56
           curl --retry 10 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:11434/
-          docker exec ollama ollama pull qwen2.5-coder:7b 2>pull.log || { tail -c 1000 pull.log; exit 1; }
-          docker exec ollama ollama list
+          docker exec ollama ollama pull qwen2.5-coder:3b 2>pull.log || { tail -c 1000 pull.log; exit 1; }
+          curl -fsS http://127.0.0.1:11434/api/generate -d '{"model":"qwen2.5-coder:3b","stream":false}'
       - name: Review the diff with the target branch's SKILL.md
         uses: pvasylets/pr-reviewer@5f67d2ba07e90bedcc265d1eb336a2f9282f694e # v0.2.0
         env:
           REVIEW_BASE_URL: http://127.0.0.1:11434/v1
-          REVIEW_MODEL: qwen2.5-coder:7b
+          REVIEW_MODEL: qwen2.5-coder:3b
