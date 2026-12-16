@@ -1,5 +1,5 @@
 # PR Reviewer
-
+Example - https://github.com/pvasylets/pr-reviewer/pull/2
 Simple AI code reviews for GitHub Actions, Bitbucket Pipelines and GitLab CI. Give it a `SKILL.md` file with your review rules. When a pull or merge request opens or changes, it comments on added lines and updates one summary.
 
 ## Setup
