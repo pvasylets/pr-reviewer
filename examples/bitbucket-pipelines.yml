@@ -7,5 +7,5 @@ pipelines:
           clone:
             enabled: false
           script:
-            - python -I -m pip install https://github.com/pvasylets/pr-reviewer/archive/a2e3870901628c5213abf71c2c8f0c210f590435.zip
+            - python -I -m pip install https://github.com/pvasylets/pr-reviewer/archive/006b6d4ce94c05f226de96947fa417f31a4e3e7e.zip
             - python -I -m reviewer

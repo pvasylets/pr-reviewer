@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: pvasylets/pr-reviewer@a2e3870901628c5213abf71c2c8f0c210f590435
+      - uses: pvasylets/pr-reviewer@006b6d4ce94c05f226de96947fa417f31a4e3e7e
         with:
           skill: .reviewer/SKILL.md
         env:
