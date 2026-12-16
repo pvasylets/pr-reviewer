@@ -1,0 +1,25 @@
+name: Skill Reviewer
+description: Review pull request changes with a SKILL.md from the target branch
+inputs:
+  skill:
+    description: Path to the review instructions
+    default: .reviewer/SKILL.md
+  dry-run:
+    description: Print the review instead of publishing it
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REVIEW_SKILL: ${{ inputs.skill }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        args=()
+        case "$DRY_RUN" in
+          true) args+=(--dry-run) ;;
+          false) ;;
+          *) echo 'dry-run must be true or false' >&2; exit 1 ;;
+        esac
+        python3 -I "$GITHUB_ACTION_PATH/reviewer.py" --skill "$REVIEW_SKILL" "${args[@]}"

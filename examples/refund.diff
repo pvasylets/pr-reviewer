@@ -1,0 +1,9 @@
+diff --git a/refunds.py b/refunds.py
+--- a/refunds.py
++++ b/refunds.py
+@@ -1,4 +1,4 @@
+ def refund(amount, remaining):
+-    if amount > remaining:
++    if amount >= remaining:
+         raise ValueError("Amount exceeds balance")
+     return remaining - amount
