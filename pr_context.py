@@ -88,7 +88,7 @@ class Context:
         if self.temp:
             self.temp.cleanup()
 
-    def git(self, *args, authorization=None, grep=False):
+    def git(self, *args, authorization=None, grep=False, stdout=subprocess.PIPE):
         env = {
             "PATH": os.environ["PATH"],
             "GIT_TERMINAL_PROMPT": "0",
@@ -118,7 +118,7 @@ class Context:
                 cwd=self.root,
                 env=env,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
+                stdout=stdout,
                 stderr=subprocess.DEVNULL,
                 timeout=self.budget.timeout(),
             )

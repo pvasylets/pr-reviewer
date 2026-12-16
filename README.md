@@ -16,7 +16,7 @@ Simple AI code reviews for GitHub Actions, Bitbucket Pipelines and GitLab CI. Gi
 
 ## Review settings
 
-By default, the reviewer can look up related code and tests in the PR commit. It splits large diffs, rechecks proposed findings and lists reviewed files in the summary. It never runs project code or tests.
+By default, the reviewer can look up related code and tests in the PR commit. It splits large diffs, rechecks proposed findings and lists reviewed files in the summary. Running project code requires a separate opt-in.
 
 For a **diff-only review**, add this to the GitHub Actions step. Keep any existing inputs under the same `with` key.
 
@@ -37,6 +37,26 @@ In Bitbucket Pipelines or GitLab CI, set `REVIEW_FEATURES=none`. Locally, use `-
 Choose any combination of `list_files`, `read_file`, `search_code`, `find_references`, `read_tests`, `get_diff`, `split`, `verify` and `coverage`.
 
 **No finding limit by default.** Set `max-findings: 5` for up to five findings across the entire PR. `max-diff-chars` defaults to `80000` per part. Without `split`, a larger diff stops the review. Set a limit to `0` to remove it. See [all settings and budgets](docs/settings.md).
+
+## Run project commands (optional)
+
+Commit `.reviewer/commands.txt` on the target branch. Put one command per line.
+
+```text
+python -m unittest discover -s tests
+python scripts/smoke.py
+```
+
+Enable the checks in the GitHub Actions step.
+
+```yaml
+with:
+  run-commands: true
+```
+
+For Bitbucket or GitLab set `REVIEW_RUN_COMMANDS=true`. Leave it off or use `false` to disable execution, even with `features: all`.
+
+Each command runs once in a fresh Linux Docker container without external network access. The model sees exit codes and short log excerpts. The summary shows command statuses. [Docker setup, images and application checks](docs/settings.md#run-project-commands).
 
 ## One file for multiple repositories
 
@@ -62,7 +82,7 @@ The example changes `>` to `>=`, blocking a full refund. Remove `--preview` and 
 
 ## Scope
 
-- Run only on trusted branches. The model receives your rules, the diff and any requested repository excerpts. Additional requests can increase cost.
+- Run only on trusted branches. The model receives your rules, the diff, any requested repository excerpts and enabled check results. Additional requests can increase cost.
 - Comments target added lines. Identical comments on the same line are skipped. The reviewer never approves or merges a PR.
 - Coverage describes the diff returned by your provider. Providers may truncate diffs. Model context and CI time limits still apply.
 

@@ -7,6 +7,15 @@ inputs:
   features:
     description: all, none or a comma-separated selection of review features
     default: 'all'
+  run-commands:
+    description: Run .reviewer/commands.txt from the target branch in Docker
+    default: 'false'
+  command-image:
+    description: Trusted Docker image with sh, tar and project dependencies
+    default: 'python:3.13-slim'
+  command-timeout:
+    description: Seconds per command including container startup
+    default: '120'
   max-findings:
     description: Maximum findings for the whole PR
     default: '0'
@@ -33,6 +42,9 @@ runs:
   steps:
     - shell: bash
       env:
+        REVIEW_RUN_COMMANDS: ${{ inputs.run-commands }}
+        REVIEW_COMMAND_IMAGE: ${{ inputs.command-image }}
+        REVIEW_COMMAND_TIMEOUT: ${{ inputs.command-timeout }}
         REVIEW_FEATURES: ${{ inputs.features }}
         REVIEW_MAX_FINDINGS: ${{ inputs.max-findings }}
         REVIEW_MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
