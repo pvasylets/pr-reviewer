@@ -2,10 +2,10 @@ pipelines:
   pull-requests:
     '**':
       - step:
-          name: Skill Reviewer
+          name: PR Reviewer
           image: python:3.13-slim
           clone:
             enabled: false
           script:
-            - python -I -m pip install https://github.com/pvasylets/skill-reviewer/archive/f46291ec7d11b56fe5a75e567ab944d97b112ed7.zip
+            - python -I -m pip install https://github.com/pvasylets/pr-reviewer/archive/0ea4a0e10b460f30c6b3372cea74624c6b6e57c8.zip
             - python -I -m reviewer

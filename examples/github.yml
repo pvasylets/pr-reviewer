@@ -1,4 +1,4 @@
-name: Skill Reviewer
+name: PR Reviewer
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -6,7 +6,7 @@ permissions:
   contents: read
   pull-requests: write
 concurrency:
-  group: skill-reviewer-${{ github.event.pull_request.number }}
+  group: pr-reviewer-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
   review:
@@ -14,6 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: pvasylets/skill-reviewer@f46291ec7d11b56fe5a75e567ab944d97b112ed7 # v0.1.0
+      - uses: pvasylets/pr-reviewer@0ea4a0e10b460f30c6b3372cea74624c6b6e57c8 # v0.2.0
+        with:
+          skill: .reviewer/SKILL.md
         env:
+          REVIEW_MODEL: gpt-6.2-sol
+          SKILL_TOKEN: ${{ secrets.SKILL_TOKEN }}
+          SKILL_BITBUCKET_EMAIL: ${{ secrets.SKILL_BITBUCKET_EMAIL }}
           REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
